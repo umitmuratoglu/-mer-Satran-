@@ -10,6 +10,8 @@
   },
   "devDependencies": {
     "chess.js": "1.4.0",
+    "mqtt": "5.10.1",
+    "qrcode-generator": "1.4.4",
     "stockfish": "10.0.2",
     "three": "0.149.0"
   }

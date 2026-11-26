@@ -143,12 +143,13 @@
       fog: '#120b07',
       env: { top: '#fff1dc', bottom: '#2a1a10', panel: '#fff3e0' },
       hemi: ['#fff2dd', '#3a2414', 0.55], sun: ['#ffe2b8', 1.25], fill: ['#ffd9a8', 0.25],
-      exposure: 1.05,
+      exposure: 0.98,
       square: (ctx, x, y, s, light, rand) =>
         paintWood(ctx, x, y, s, s, light ? '#e6cb98' : '#7a4727', light ? '#b98b55' : '#3e2010', rand, (x / s + y / s) % 2 === 0),
       frame: (ctx, size, rand) => paintWood(ctx, 0, 0, size, size, '#3b2314', '#170b05', rand, false),
       label: '#e8cfa0',
-      white: () => new T.MeshPhysicalMaterial({ color: '#e9dcbf', roughness: 0.4, clearcoat: 0.5, clearcoatRoughness: 0.3 }),
+      white: () => new T.MeshPhysicalMaterial({ color: '#d9c49c', roughness: 0.42, clearcoat: 0.4, clearcoatRoughness: 0.35 }),
+      outline: ['#3a2410', '#b88d5c'],
       black: () => new T.MeshPhysicalMaterial({ color: '#140c07', roughness: 0.3, clearcoat: 0.6, clearcoatRoughness: 0.25 }),
       envPieces: [0.55, 0.22],
     },
@@ -171,7 +172,8 @@
       frameMetal: true,
       label: '#2a1d08',
       pieceMap: true,
-      white: (tex) => new T.MeshPhysicalMaterial({ color: '#ffffff', map: tex.whiteMarble, roughness: 0.18, clearcoat: 1, clearcoatRoughness: 0.08 }),
+      white: (tex) => new T.MeshPhysicalMaterial({ color: '#e8e2d6', map: tex.whiteMarble, roughness: 0.22, clearcoat: 0.8, clearcoatRoughness: 0.12 }),
+      outline: ['#1f2c27', '#8fa39a'], envPieces: [0.55, 0.5],
       black: (tex) => new T.MeshPhysicalMaterial({ color: '#ffffff', map: tex.blackMarble, roughness: 0.16, clearcoat: 1, clearcoatRoughness: 0.08 }),
     },
     kristal: {
@@ -199,6 +201,7 @@
       },
       frameMetal: true,
       label: '#1a2330',
+      outline: ['#15304d', '#d6c6f0'],
       white: () => new T.MeshPhysicalMaterial({ color: '#bfe3ff', roughness: 0.06, transmission: 0.7, thickness: 0.9, ior: 1.5, transparent: true, attenuationColor: new T.Color('#5aa7e6'), attenuationDistance: 1.2 }),
       envPieces: [1.0, 0.9],
       black: () => new T.MeshPhysicalMaterial({ color: '#6d4f96', roughness: 0.08, transmission: 0.75, thickness: 0.8, ior: 1.5, transparent: true, attenuationColor: new T.Color('#3a2357'), attenuationDistance: 0.8 }),
@@ -217,6 +220,7 @@
       frame: (ctx, size) => { ctx.fillStyle = '#0b0a14'; ctx.fillRect(0, 0, size, size); },
       frameMetal: true,
       label: '#8f7dff',
+      outline: ['#00161c', '#1c0016'],
       white: () => new T.MeshStandardMaterial({ color: '#0f2a33', emissive: '#22e4ff', emissiveIntensity: 0.55, roughness: 0.25, metalness: 0.6 }),
       black: () => new T.MeshStandardMaterial({ color: '#33102c', emissive: '#ff3fd2', emissiveIntensity: 0.5, roughness: 0.25, metalness: 0.6 }),
       pointLights: [['#22e4ff', 6, 4], ['#ff3fd2', -6, -4]],
@@ -235,6 +239,7 @@
       boardRough: 0.25,
       frame: (ctx, size, rand) => paintWood(ctx, 0, 0, size, size, '#2a1810', '#0e0603', rand, false),
       label: '#d9b24c',
+      outline: ['#3a2706', '#9fc0ff'],
       white: () => new T.MeshStandardMaterial({ color: '#e2bd5c', roughness: 0.28, metalness: 1 }),
       black: () => new T.MeshPhysicalMaterial({ color: '#1a3478', roughness: 0.22, metalness: 0.35, clearcoat: 1, clearcoatRoughness: 0.1 }),
     },
@@ -330,6 +335,7 @@
       this.viewTarget = null;
       this.selectedSq = null;
       this.onSquareClick = null;
+      this.outlines = true;
       this.reducedMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
       this.root = new T.Group();
@@ -357,7 +363,7 @@
     _setupLights() {
       this.hemi = new T.HemisphereLight('#fff', '#333', 0.5);
       this.sun = new T.DirectionalLight('#fff', 1.2);
-      this.sun.position.set(5, 11, 6);
+      this.sun.position.set(6, 9, 7.5);
       this.sun.castShadow = true;
       this.sun.shadow.mapSize.set(2048, 2048);
       const sc = this.sun.shadow.camera;
@@ -439,6 +445,9 @@
       const envI = theme.envPieces || [0.7, 0.45];
       this.mats.w.envMapIntensity = envI[0];
       this.mats.b.envMapIntensity = envI[1];
+      if (this.outlineMats) { this.outlineMats.w.dispose(); this.outlineMats.b.dispose(); }
+      const ol = theme.outline || ['#2a2018', '#a89a88'];
+      this.outlineMats = { w: this._makeOutlineMat(ol[0]), b: this._makeOutlineMat(ol[1]) };
       for (const mesh of this.pieces.values()) this._applyMat(mesh);
       for (const c of ['w', 'b']) for (const mesh of this.captured[c]) this._applyMat(mesh);
     }
@@ -530,8 +539,28 @@
 
     // -------------------------------------------------- taşlar
     _applyMat(group) {
-      const mat = this.mats[group.userData.color];
-      group.traverse((o) => { if (o.isMesh) o.material = mat; });
+      const c = group.userData.color;
+      group.traverse((o) => {
+        if (!o.isMesh) return;
+        if (o.userData.outline) { o.material = this.outlineMats[c]; o.visible = this.outlines; }
+        else o.material = this.mats[c];
+      });
+    }
+
+    // Ters çevrilmiş kabuk tekniğiyle kontur: taşı normalleri yönünde biraz şişirip yalnızca arka yüzünü çizer.
+    _makeOutlineMat(color) {
+      return new T.ShaderMaterial({
+        side: T.BackSide,
+        uniforms: { color: { value: new T.Color(color) }, thickness: { value: this.outlineWidth || 0.016 } },
+        vertexShader: 'uniform float thickness; void main(){ vec3 p = position + normal * thickness; gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.0); }',
+        fragmentShader: 'uniform vec3 color; void main(){ gl_FragColor = vec4(color, 1.0); }',
+      });
+    }
+
+    setOutlines(on) {
+      this.outlines = !!on;
+      const all = [...this.pieces.values(), ...this.captured.w, ...this.captured.b];
+      for (const g of all) g.traverse((o) => { if (o.userData.outline) o.visible = this.outlines; });
     }
 
     _makePiece(type, color) {
@@ -542,6 +571,11 @@
         mesh.castShadow = true;
         mesh.receiveShadow = true;
         g.add(mesh);
+        const ol = new T.Mesh(part.g, this.outlineMats[color]);
+        ol.userData.outline = true;
+        ol.visible = this.outlines;
+        if (part.y) ol.position.y = part.y;
+        g.add(ol);
       }
       g.userData = { type, color };
       if (type === 'n') g.rotation.y = color === 'w' ? Math.PI : 0;
@@ -773,7 +807,7 @@
     _fitRadius() {
       const aspect = this.camera.aspect;
       const t = Math.tan(T.MathUtils.degToRad(this.camera.fov / 2));
-      const needW = 6.1 / (t * aspect);
+      const needW = (aspect < 1 ? 4.75 : 6.1) / (t * aspect);
       const needH = 5.6 / t;
       return Math.max(needW, needH * 0.92);
     }
@@ -793,6 +827,9 @@
       this.renderer.setSize(w, h, false);
       this.camera.aspect = w / h;
       this.camera.updateProjectionMatrix();
+      this.compact = w < 700;
+      this.outlineWidth = this.compact ? 0.024 : 0.017;
+      if (this.outlineMats) for (const c of ['w', 'b']) this.outlineMats[c].uniforms.thickness.value = this.outlineWidth;
     }
 
     // -------------------------------------------------- girdi

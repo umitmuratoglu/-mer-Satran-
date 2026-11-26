@@ -9,6 +9,14 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,700&family=JetBrains+Mono:wght@500&family=Manrope:wght@400;500;600;700&display=swap">
 <link rel="stylesheet" href="css/style.css">
+<link rel="manifest" href="manifest.webmanifest">
+<meta name="theme-color" content="#101215">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Ömer Mat">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png">
 </head>
 <body>
 <div class="app">
@@ -63,6 +71,31 @@
 
       <!-- ================= OYNA ================= -->
       <section class="view" data-view="play">
+        <div class="install" id="installCard" hidden>
+          <div><b>Ömer Mat'ı telefona yükle</b><small id="installText">Ana ekrandan uygulama gibi aç. Robota karşı internetsiz de oynanır.</small></div>
+          <button class="btn primary sm" id="btnInstall">Yükle</button>
+          <button class="icon-btn" id="btnInstallClose" aria-label="Kapat"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+        </div>
+
+        <div class="room" id="roomCard" hidden>
+          <div class="room-head">
+            <span class="dot" id="roomDot"></span>
+            <span class="room-status" id="roomStatus">Bağlanıyor…</span>
+            <span class="room-code" id="roomCode"></span>
+          </div>
+          <div class="qr" id="roomQr" hidden></div>
+          <div class="actions" id="roomInvite">
+            <button class="btn sm" id="btnShare">Davet et</button>
+            <button class="btn sm" id="btnCopyLink">Linki kopyala</button>
+            <button class="btn sm" id="btnQr">QR kod</button>
+          </div>
+          <input class="room-link" id="roomLink" readonly aria-label="Davet linki">
+          <div class="actions">
+            <button class="btn primary sm" id="btnRematch" hidden>Rövanş (renkler değişir)</button>
+            <button class="btn ghost sm" id="btnLeave">Odadan çık</button>
+          </div>
+        </div>
+
         <div class="players">
           <div class="player" id="oppCard">
             <span class="avatar robot" aria-hidden="true"></span>
@@ -71,7 +104,7 @@
           </div>
           <div class="player" id="meCard">
             <span class="avatar me" aria-hidden="true"></span>
-            <div><strong>Sen</strong><small id="meColor">Beyaz</small></div>
+            <div><strong id="meName">Sen</strong><small id="meColor">Beyaz</small></div>
             <span class="material" id="meMaterial"></span>
           </div>
         </div>
@@ -91,16 +124,47 @@
 
         <details class="newgame" id="newGame">
           <summary>Yeni oyun başlat</summary>
-          <fieldset class="seg" id="colorSeg">
-            <legend>Rengin</legend>
-            <label><input type="radio" name="color" value="w" checked><span>Beyaz</span></label>
-            <label><input type="radio" name="color" value="r"><span>Rastgele</span></label>
-            <label><input type="radio" name="color" value="b"><span>Siyah</span></label>
-          </fieldset>
-          <fieldset class="levels" id="levelList">
-            <legend>Zorluk</legend>
-          </fieldset>
-          <button class="btn primary wide" id="btnStart">Oyuna başla</button>
+          <div class="mode-tabs" role="tablist" aria-label="Oyun türü">
+            <button role="tab" data-mode="ai" aria-selected="true">Robota karşı</button>
+            <button role="tab" data-mode="local" aria-selected="false">Aynı cihazda</button>
+            <button role="tab" data-mode="online" aria-selected="false">Online</button>
+          </div>
+
+          <div class="mode-pane" data-pane="ai">
+            <fieldset class="seg" id="colorSeg">
+              <legend>Rengin</legend>
+              <label><input type="radio" name="color" value="w" checked><span>Beyaz</span></label>
+              <label><input type="radio" name="color" value="r"><span>Rastgele</span></label>
+              <label><input type="radio" name="color" value="b"><span>Siyah</span></label>
+            </fieldset>
+            <fieldset class="levels" id="levelList">
+              <legend>Zorluk</legend>
+            </fieldset>
+            <button class="btn primary wide" id="btnStart">Oyuna başla</button>
+          </div>
+
+          <div class="mode-pane" data-pane="local" hidden>
+            <p class="pane-note">İki kişi aynı telefonda, tablette ya da bilgisayarda sırayla oynar. Oyun bitince iki oyuncunun analizi de çıkar.</p>
+            <label class="switch"><input type="checkbox" id="localFlip" checked><span>Her hamleden sonra tahtayı çevir</span></label>
+            <button class="btn primary wide" id="btnStartLocal">İki kişilik oyunu başlat</button>
+          </div>
+
+          <div class="mode-pane" data-pane="online" hidden>
+            <p class="pane-note">Bir oda kur ve linki arkadaşına gönder. Arkadaşın linke tıklayınca oyun başlar; kurulum ya da üyelik gerekmez.</p>
+            <label class="field"><span>Adın</span><input id="nick" maxlength="16" autocomplete="nickname" placeholder="Örn. Ömer"></label>
+            <fieldset class="seg" id="onlineColorSeg">
+              <legend>Rengin</legend>
+              <label><input type="radio" name="ocolor" value="w" checked><span>Beyaz</span></label>
+              <label><input type="radio" name="ocolor" value="r"><span>Rastgele</span></label>
+              <label><input type="radio" name="ocolor" value="b"><span>Siyah</span></label>
+            </fieldset>
+            <button class="btn primary wide" id="btnCreateRoom">Oda kur ve davet et</button>
+            <div class="join-row">
+              <input id="joinCode" maxlength="6" autocapitalize="characters" autocomplete="off" placeholder="Oda kodu" aria-label="Oda kodu">
+              <button class="btn" id="btnJoin">Odaya katıl</button>
+            </div>
+            <p class="muted small">Hamleler herkese açık ücretsiz bir mesaj sunucusu üzerinden iletilir. Adın ve hamleler dışında hiçbir bilgi gönderilmez.</p>
+          </div>
         </details>
       </section>
 
@@ -152,8 +216,8 @@
           </div>
 
           <div class="acc-row">
-            <div class="acc me"><span class="acc-num" id="anAccMe">0</span><span class="acc-label">Senin doğruluğun</span></div>
-            <div class="acc opp"><span class="acc-num" id="anAccOpp">0</span><span class="acc-label">Robotun doğruluğu</span></div>
+            <div class="acc me"><span class="acc-num" id="anAccMe">0</span><span class="acc-label" id="anAccMeLabel">Senin doğruluğun</span></div>
+            <div class="acc opp"><span class="acc-num" id="anAccOpp">0</span><span class="acc-label" id="anAccOppLabel">Robotun doğruluğu</span></div>
           </div>
           <p class="level-note"><strong id="anLevel">Seviye</strong> <span id="anLevelNote"></span></p>
 
@@ -200,6 +264,7 @@
         <label class="switch"><input type="checkbox" id="setSound" checked><span>Ses efektleri</span></label>
         <label class="switch"><input type="checkbox" id="setLegal" checked><span>Geçerli hamleleri göster</span></label>
         <label class="switch"><input type="checkbox" id="setLast" checked><span>Son hamleyi vurgula</span></label>
+        <label class="switch"><input type="checkbox" id="setOutline" checked><span>Taş kenar çizgisi (daha net görünüm)</span></label>
         <p class="muted small">Tahtayı sürükleyerek döndür, tekerlek ya da iki parmakla yakınlaştır.</p>
       </section>
 
@@ -245,7 +310,10 @@
 <script src="lib/chess.js"></script>
 <script src="js/openings.js"></script>
 <script src="js/puzzles.js"></script>
+<script src="lib/mqtt.min.js"></script>
+<script src="lib/qrcode.js"></script>
 <script src="js/engine.js"></script>
+<script src="js/online.js"></script>
 <script src="js/board3d.js"></script>
 <script src="js/analysis.js"></script>
 <script src="js/app.js"></script>

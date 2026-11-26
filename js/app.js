@@ -28,7 +28,7 @@
   const STORE_KEY = 'omermat:v1';
   function defaults() {
     return {
-      settings: { theme: 'klasik', sound: true, legal: true, last: true, level: 2, color: 'w' },
+      settings: { theme: 'klasik', sound: true, legal: true, last: true, outline: true, localFlip: true, nick: '', level: 2, color: 'w' },
       stats: { games: 0, win: 0, draw: 0, loss: 0 },
       puzzles: { rating: 1000, solved: {}, streak: 0, best: 0 },
       games: [],
@@ -68,13 +68,16 @@
     pz: { chess: new Chess(), current: null, node: null, failed: false, hinted: false, done: false, locked: false, filter: 'all' },
     rv: { result: null, record: null, moves: [], evals: [], index: 0 },
     analysisToken: 0,
+    online: null,
   };
   const cur = () => (S.mode === 'puzzle' ? S.pz.chess : S.mode === 'review' ? S.rv.chess : S.play.chess);
 
   // ------------------------------------------------------------ ses
   const Sound = {
     ctx: null,
+    unlocked: false,
     ensure() {
+      if (!this.unlocked) return null; // tarayıcılar ilk dokunuştan önce ses çalmaya izin vermez
       if (!this.ctx) {
         const AC = window.AudioContext || window.webkitAudioContext;
         if (!AC) return null;
@@ -189,10 +192,26 @@
   }
 
   // ------------------------------------------------------------ tahta tıklama
+  // Sırası gelen taraf şu anda bu cihazdan hamle yapabilir mi?
+  function canMoveNow() {
+    const p = S.play;
+    if (p.over) return false;
+    const turn = p.chess.turn();
+    if (p.kind === 'local') return true;
+    if (p.kind === 'online') {
+      const o = S.online;
+      return !!(o && o.st && o.st.w && o.st.b && o.myColor === turn);
+    }
+    return turn === p.playerColor;
+  }
+
   function onSquare(sq) {
     if (S.busy || S.mode === 'review') return;
     const chess = cur();
-    if (S.mode === 'play' && (S.play.over || chess.turn() !== S.play.playerColor)) return;
+    if (S.mode === 'play' && !canMoveNow()) {
+      if (S.play.kind === 'online' && S.online && S.online.st && !(S.online.st.w && S.online.st.b)) toast('Arkadaşın odaya katılınca oyun başlar.');
+      return;
+    }
     if (S.mode === 'puzzle' && (!S.pz.current || S.pz.done || S.pz.locked)) return;
 
     if (S.selected) {
@@ -215,7 +234,7 @@
   }
 
   function isClickable(sq) {
-    if (S.mode === 'review') return false;
+    if (S.mode === 'review' || (S.mode === 'play' && !canMoveNow())) return false;
     const chess = cur();
     const p = chess.get(sq);
     return (p && p.color === chess.turn()) || S.targets.some((m) => m.to === sq);
@@ -243,59 +262,90 @@
     let m;
     try { m = chess.move(input); } catch (e) { return; }
     if (S.mode === 'play') {
+      if (S.play.kind === 'online') publishOnline(); // önce gönder, sonra canlandır
       await animate(m);
-      afterPlayMove();
+      afterPlayMove(true);
     } else if (S.mode === 'puzzle') {
       puzzleMove(m);
     }
   }
 
   // ------------------------------------------------------------ OYNA
+  function newPlay(kind, playerColor, level) {
+    const chess = new Chess();
+    return { kind, chess, startFen: chess.fen(), playerColor, view: playerColor, level: level || 0, hintsUsed: 0, over: false, result: null, reason: null, winner: null };
+  }
+
   function persistCurrent() {
     const p = S.play;
-    S.store.current = p.over ? null : {
-      startFen: p.startFen,
-      moves: p.chess.history({ verbose: true }).map(toUci),
-      playerColor: p.playerColor,
-      level: p.level,
-      hintsUsed: p.hintsUsed,
-    };
+    if (p.kind === 'online') {
+      S.store.current = S.online ? { kind: 'online', code: S.online.code, broker: S.online.broker } : null;
+    } else {
+      S.store.current = p.over ? null : {
+        kind: p.kind,
+        startFen: p.startFen,
+        moves: p.chess.history({ verbose: true }).map(toUci),
+        playerColor: p.playerColor,
+        level: p.level,
+        hintsUsed: p.hintsUsed,
+      };
+    }
     save();
   }
 
-  function startNewGame(color, level) {
+  function resetForNewGame() {
+    leaveRoom();
     if (S.engine) S.engine.cancelAll();
     S.thinkToken++;
+    $('#newGame').open = false;
+    $('#confirmResign').hidden = true;
+    $('#gameOver').hidden = true;
+  }
+
+  function startNewGame(color, level) {
+    resetForNewGame();
     const pc = color === 'r' ? (Math.random() < 0.5 ? 'w' : 'b') : color;
-    const chess = new Chess();
-    S.play = { chess, startFen: chess.fen(), playerColor: pc, level, hintsUsed: 0, over: false, result: null, reason: null };
+    S.play = newPlay('ai', pc, level);
     S.store.settings.level = level;
     S.store.settings.color = color;
     persistCurrent();
-    $('#newGame').open = false;
-    $('#confirmResign').hidden = true;
     switchTab('play');
-    S.board.setOrientation(pc);
-    renderPlay();
-    if (pc !== chess.turn()) engineMove();
+    enterPlay();
+    if (pc !== S.play.chess.turn()) engineMove();
+  }
+
+  function startLocalGame() {
+    resetForNewGame();
+    S.play = newPlay('local', 'w', 0);
+    persistCurrent();
+    switchTab('play');
+    enterPlay();
+    toast('İki kişilik oyun başladı. Beyaz başlar.');
   }
 
   function restoreGame() {
     const c = S.store.current;
-    if (!c) return false;
+    if (!c || c.kind === 'online') return false;
     try {
       const chess = new Chess(c.startFen);
       for (const u of c.moves) chess.move(fromUci(u));
-      S.play = { chess, startFen: c.startFen, playerColor: c.playerColor, level: c.level, hintsUsed: c.hintsUsed || 0, over: false };
+      const kind = c.kind || 'ai';
+      S.play = Object.assign(newPlay(kind, c.playerColor, c.level), { chess, startFen: c.startFen, hintsUsed: c.hintsUsed || 0 });
+      if (kind === 'local' && S.store.settings.localFlip !== false) S.play.view = chess.turn();
       return true;
     } catch (e) { return false; }
   }
 
   function afterPlayMove() {
+    const p = S.play;
     renderPlay();
     persistCurrent();
     if (checkGameOver()) return;
-    if (S.play.chess.turn() !== S.play.playerColor) engineMove();
+    if (p.kind === 'ai' && p.chess.turn() !== p.playerColor) engineMove();
+    if (p.kind === 'local' && S.store.settings.localFlip !== false && S.mode === 'play') {
+      p.view = p.chess.turn();
+      setTimeout(() => { if (S.play === p && S.mode === 'play') S.board.setOrientation(p.view); }, 250);
+    }
   }
 
   function bookMove(lv) {
@@ -332,6 +382,7 @@
 
   async function engineMove() {
     const p = S.play;
+    if (p.kind !== 'ai') return;
     if (!S.engine || p.over) { renderStatus(); return; }
     const token = ++S.thinkToken;
     const lv = levelOf(p.level);
@@ -344,7 +395,7 @@
       uci = chooseMove(res, lv);
     }
     await sleep(Math.max(0, lv.minDelay - (performance.now() - t0)));
-    if (token !== S.thinkToken || !uci) return;
+    if (token !== S.thinkToken || !uci || S.play !== p) return;
     let m;
     try { m = p.chess.move(fromUci(uci)); } catch (e) { console.warn('Motor hamlesi uygulanamadı', uci); return; }
     if (S.mode === 'play') await animate(m);
@@ -364,32 +415,65 @@
     return true;
   }
 
-  function endGame(winner, reason) {
+  function resign() {
+    const p = S.play;
+    if (p.over) return;
+    if (p.kind === 'local') {
+      const t = p.chess.turn();
+      endGame(t === 'w' ? 'b' : 'w', `${colorName(t)} teslim oldu`);
+    } else if (p.kind === 'online') {
+      const o = S.online;
+      if (!o || !o.myColor) return;
+      endGame(o.myColor === 'w' ? 'b' : 'w', `${o.me.name} teslim oldu`, { publish: true });
+    } else {
+      endGame(p.playerColor === 'w' ? 'b' : 'w', 'Teslim oldun');
+    }
+  }
+
+  function endGame(winner, reason, opts = {}) {
     const p = S.play;
     if (p.over) return;
     if (S.engine) S.engine.cancelAll();
     S.thinkToken++;
     p.over = true;
     p.reason = reason;
+    p.winner = winner;
     p.result = winner ? (winner === p.playerColor ? 'win' : 'loss') : 'draw';
-    const st = S.store.stats;
-    st.games++;
-    st[p.result]++;
+    const spectator = p.kind === 'online' && !(S.online && S.online.myColor);
+    if (p.kind !== 'local' && !spectator) {
+      const st = S.store.stats;
+      st.games++;
+      st[p.result]++;
+    }
+    if (p.kind === 'online' && opts.publish) publishOnline({ result: { winner, reason } });
     persistCurrent();
     renderPlay();
-    Sound.play(p.result === 'win' ? 'win' : p.result === 'loss' ? 'lose' : 'draw');
+    renderRoom();
+    Sound.play(p.kind === 'local' ? (winner ? 'win' : 'draw') : p.result === 'win' ? 'win' : p.result === 'loss' ? 'lose' : 'draw');
 
-    const lv = levelOf(p.level);
     const n = Math.ceil(p.chess.history().length / 2);
+    const opp = oppName();
+    let title, text;
+    if (p.kind === 'local') {
+      title = winner ? `${colorName(winner)} kazandı!` : 'Berabere';
+      text = `Aynı cihazda ${n} hamlelik oyun.`;
+    } else {
+      title = p.result === 'win' ? 'Kazandın!' : p.result === 'loss' ? 'Kaybettin' : 'Berabere';
+      if (spectator) title = winner ? `${colorName(winner)} kazandı` : 'Berabere';
+      text = p.kind === 'online' ? `${opp} ile ${n} hamlelik online oyun.` : `${levelOf(p.level).name} seviyesindeki robota karşı ${n} hamlelik oyun.`;
+    }
     $('#goReason').textContent = reason;
-    $('#goTitle').textContent = p.result === 'win' ? 'Kazandın!' : p.result === 'loss' ? 'Kaybettin' : 'Berabere';
-    $('#goText').textContent = `${lv.name} seviyesindeki robota karşı ${n} hamlelik oyun. Analizin hazırlanıyor; her hamlen Stockfish ile inceleniyor.`;
+    $('#goTitle').textContent = title;
+    $('#goAnalyze').textContent = 'Oyunumu analiz et';
+    $('#goText').textContent = text + ' Analiz hazırlanıyor; her hamle Stockfish ile inceleniyor.';
     $('#gameOver').hidden = false;
     $('#goAnalyze').focus();
 
     const record = {
       id: Date.now(),
       date: new Date().toISOString(),
+      kind: p.kind,
+      oppName: p.kind === 'online' ? opp : null,
       startFen: p.startFen,
       moves: p.chess.history({ verbose: true }).map(toUci),
       playerColor: p.playerColor,
@@ -399,12 +483,12 @@
       hintsUsed: p.hintsUsed,
     };
     if (record.moves.length >= 2) runAnalysis(record);
-    else $('#goText').textContent = `${lv.name} seviyesindeki robota karşı oyun erken bitti, analiz için yeterli hamle yok.`;
+    else $('#goText').textContent = text + ' Oyun erken bittiği için analiz yapılmadı.';
   }
 
   async function giveHint() {
     const p = S.play;
-    if (!S.engine || p.over || p.chess.turn() !== p.playerColor || S.busy) return;
+    if (!S.engine || p.kind === 'online' || !canMoveNow() || S.busy) return;
     const fen = p.chess.fen();
     p.hintsUsed++;
     persistCurrent();
@@ -420,28 +504,41 @@
 
   function undoMove() {
     const p = S.play;
-    if (p.over || S.busy || !p.chess.history().length) return;
+    if (p.over || S.busy || p.kind === 'online' || !p.chess.history().length) return;
     if (S.engine) S.engine.cancelAll();
     S.thinkToken++;
     p.chess.undo();
-    if (p.chess.turn() !== p.playerColor && p.chess.history().length) p.chess.undo();
+    if (p.kind === 'ai' && p.chess.turn() !== p.playerColor && p.chess.history().length) p.chess.undo();
     deselect();
     S.board.setArrows([]);
     syncBoard(p.chess);
+    if (p.kind === 'local' && S.store.settings.localFlip !== false) { p.view = p.chess.turn(); S.board.setOrientation(p.view); }
     renderPlay();
     persistCurrent();
-    if (p.chess.turn() !== p.playerColor) engineMove();
+    if (p.kind === 'ai' && p.chess.turn() !== p.playerColor) engineMove();
   }
 
   function renderStatus() {
     if (S.mode === 'puzzle') return;
     if (S.mode === 'review') { setStatus('İnceleme modu'); return; }
     const p = S.play;
+    const turn = p.chess.turn();
+    const check = p.chess.inCheck();
     if (p.over) {
-      const t = p.result === 'win' ? 'Kazandın' : p.result === 'loss' ? 'Kaybettin' : 'Berabere';
+      let t = p.result === 'win' ? 'Kazandın' : p.result === 'loss' ? 'Kaybettin' : 'Berabere';
+      if (p.kind === 'local' || (p.kind === 'online' && !(S.online && S.online.myColor))) t = p.winner ? `${colorName(p.winner)} kazandı` : 'Berabere';
       setStatus(`${t} · ${p.reason}`);
-    } else if (p.chess.turn() === p.playerColor) {
-      setStatus(p.chess.inCheck() ? 'Şah! Sıra sende' : 'Sıra sende', p.chess.inCheck() ? 'alert' : '');
+    } else if (p.kind === 'local') {
+      setStatus(`${check ? 'Şah! ' : ''}${colorName(turn)} oynar`, check ? 'alert' : '');
+    } else if (p.kind === 'online') {
+      const o = S.online;
+      if (!o || !o.st) setStatus('Odaya bağlanılıyor', 'thinking');
+      else if (!(o.st.w && o.st.b)) setStatus('Arkadaşın bekleniyor', 'thinking');
+      else if (!o.myColor) setStatus(`İzliyorsun · ${colorName(turn)} oynar`);
+      else if (turn === o.myColor) setStatus(check ? 'Şah! Sıra sende' : 'Sıra sende', check ? 'alert' : '');
+      else setStatus(`${oppName()} düşünüyor`, 'thinking');
+    } else if (turn === p.playerColor) {
+      setStatus(check ? 'Şah! Sıra sende' : 'Sıra sende', check ? 'alert' : '');
     } else {
       setStatus(S.engine ? 'Robot düşünüyor' : 'Motor yükleniyor', 'thinking');
     }
@@ -458,11 +555,8 @@
     }
     const startBlack = history[0].color === 'b';
     let moveNo = Math.floor((opts.startMoveNo || 1));
-    let i = 0;
-    if (startBlack) {
-      el.insertAdjacentHTML('beforeend', `<span class="no">${moveNo}.</span><span class="mv">…</span>`);
-    }
-    for (; i < history.length; i++) {
+    if (startBlack) el.insertAdjacentHTML('beforeend', `<span class="no">${moveNo}.</span><span class="mv">…</span>`);
+    for (let i = 0; i < history.length; i++) {
       const m = history[i];
       if (m.color === 'w') el.insertAdjacentHTML('beforeend', `<span class="no">${moveNo}.</span>`);
       const span = document.createElement('span');
@@ -483,17 +577,40 @@
 
   function renderPlay() {
     const p = S.play;
-    const lv = levelOf(p.level);
-    $('#oppLevel').textContent = `${lv.name} · ${lv.elo} · ${colorName(p.playerColor === 'w' ? 'b' : 'w')}`;
-    $('#meColor').textContent = colorName(p.playerColor);
-    const turnIsMe = !p.over && p.chess.turn() === p.playerColor;
-    $('#meCard').classList.toggle('turn', turnIsMe);
-    $('#oppCard').classList.toggle('turn', !p.over && !turnIsMe);
+    const me = p.playerColor, oc = me === 'w' ? 'b' : 'w';
+    const turn = p.chess.turn();
+    const avatar = $('#oppCard .avatar');
+    if (p.kind === 'local') {
+      $('#oppName').textContent = 'Siyah oyuncu';
+      $('#oppLevel').textContent = 'Aynı cihazda';
+      $('#meName').textContent = 'Beyaz oyuncu';
+      $('#meColor').textContent = 'Aynı cihazda';
+      avatar.className = 'avatar friend';
+    } else if (p.kind === 'online') {
+      const o = S.online;
+      const st = o && o.st;
+      const opp = st && st[oc];
+      $('#oppName').textContent = opp ? opp.name : 'Arkadaşın bekleniyor…';
+      $('#oppLevel').textContent = opp ? `${colorName(oc)} · ${o.presence[opp.id] ? 'bağlı' : 'çevrimdışı'}` : colorName(oc);
+      $('#meName').textContent = o && o.myColor ? `${o.me.name} (sen)` : (st && st[me] ? st[me].name : 'Oyuncu');
+      $('#meColor').textContent = colorName(me) + (o && !o.myColor ? ' · izleyici' : '');
+      avatar.className = 'avatar friend';
+    } else {
+      const lv = levelOf(p.level);
+      $('#oppName').textContent = 'Ömer Mat Robotu';
+      $('#oppLevel').textContent = `${lv.name} · ${lv.elo} · ${colorName(oc)}`;
+      $('#meName').textContent = 'Sen';
+      $('#meColor').textContent = colorName(me);
+      avatar.className = 'avatar robot';
+    }
+    const meTurn = !p.over && turn === me;
+    $('#meCard').classList.toggle('turn', meTurn);
+    $('#oppCard').classList.toggle('turn', !p.over && !meTurn);
 
     const hist = p.chess.history({ verbose: true });
     const cap = capturedFrom(hist);
-    const myCap = cap[p.playerColor === 'w' ? 'b' : 'w'];
-    const oppCap = cap[p.playerColor];
+    const myCap = cap[oc];
+    const oppCap = cap[me];
     const score = (arr) => arr.reduce((s, t) => s + PIECE_VAL[t], 0);
     const diff = score(myCap) - score(oppCap);
     const glyphs = (arr) => arr.slice().sort((a, b) => PIECE_VAL[b] - PIECE_VAL[a]).map((t) => PIECE_GLYPH[t]).join('');
@@ -501,10 +618,228 @@
     $('#oppMaterial').textContent = glyphs(oppCap) + (diff < 0 ? ` +${-diff}` : '');
 
     renderMoveList($('#moveList'), hist);
-    $('#btnUndo').disabled = p.over || !hist.length;
-    $('#btnHint').disabled = p.over || !turnIsMe || !S.engine;
-    $('#btnResign').disabled = p.over || hist.length < 2;
+    const online = p.kind === 'online';
+    $('#btnUndo').disabled = p.over || !hist.length || online;
+    $('#btnUndo').hidden = online;
+    $('#btnHint').disabled = p.over || !canMoveNow() || !S.engine || online;
+    $('#btnHint').hidden = online;
+    $('#btnResign').disabled = p.over || hist.length < 2 || (online && !(S.online && S.online.myColor));
     renderStatus();
+  }
+
+  // ------------------------------------------------------------ ONLINE
+  const onlineName = () => (S.store.settings.nick || '').trim().slice(0, 16) || 'Misafir';
+  const seatOf = (st, id) => (st && st.w && st.w.id === id ? 'w' : st && st.b && st.b.id === id ? 'b' : null);
+
+  function oppName() {
+    const o = S.online;
+    if (!o || !o.st) return 'Rakip';
+    const oc = (o.myColor || 'w') === 'w' ? 'b' : 'w';
+    return o.st[oc] ? o.st[oc].name : 'Rakip';
+  }
+
+  function leaveRoom() {
+    if (!S.online) return;
+    if (S.online.room) S.online.room.leave();
+    S.online = null;
+    $('#roomCard').hidden = true;
+  }
+
+  function createRoom() {
+    const choice = ($('#onlineColorSeg input:checked') || {}).value || 'w';
+    const color = choice === 'r' ? (Math.random() < 0.5 ? 'w' : 'b') : choice;
+    const st = { v: 1, g: 1, moves: [], w: null, b: null, result: null, ts: Date.now() };
+    st[color] = { id: window.OmerOnline.playerId(), name: onlineName() };
+    beginOnline(window.OmerOnline.newCode(), null, st);
+  }
+
+  function joinRoom(code, brokerIdx) {
+    code = window.OmerOnline.normalizeCode(code);
+    if (code.length !== 6) { toast('Oda kodu 6 karakter olmalı.', 'bad'); return; }
+    beginOnline(code, brokerIdx, null);
+  }
+
+  async function beginOnline(code, brokerIdx, initial) {
+    resetForNewGame();
+    const me = { id: window.OmerOnline.playerId(), name: onlineName() };
+    const myColor = initial ? seatOf(initial, me.id) : 'w';
+    S.play = newPlay('online', myColor || 'w', 0);
+    const o = S.online = { code, broker: brokerIdx, me, st: null, myColor: null, status: 'connecting', presence: {}, queue: Promise.resolve() };
+    switchTab('play');
+    enterPlay();
+    renderRoom();
+    const room = new window.OmerOnline.Room({
+      code, brokerIdx, me,
+      onState: (st) => { if (S.online === o) o.queue = o.queue.then(() => applyRemote(st)).catch((e) => console.warn(e)); },
+      onPresence: (id, on) => { if (S.online !== o) return; o.presence[id] = on; renderRoom(); renderPlay(); },
+      onStatus: (s) => { if (S.online !== o) return; o.status = s; renderRoom(); },
+    });
+    o.room = room;
+    try {
+      o.broker = await room.connect();
+    } catch (e) {
+      if (S.online === o) { o.status = 'failed'; renderRoom(); renderPlay(); }
+      return;
+    }
+    if (S.online !== o) { room.leave(); return; }
+    persistCurrent();
+    if (initial) {
+      room.publishState(initial);
+      o.queue = o.queue.then(() => applyRemote(initial));
+    } else {
+      setTimeout(() => { if (S.online === o && !o.st) { o.status = 'notfound'; renderRoom(); } }, 8000);
+    }
+    renderRoom();
+  }
+
+  async function applyRemote(st) {
+    const o = S.online;
+    if (!o || !st || st.v !== 1 || !Array.isArray(st.moves)) return;
+    if (o.st && st.g < o.st.g) return;
+    // Boş koltuk varsa otur
+    if (!seatOf(st, o.me.id) && (!st.w || !st.b)) {
+      const free = !st.w ? 'w' : 'b';
+      st = Object.assign({}, st, { [free]: o.me, ts: Date.now() });
+      o.room.publishState(st);
+    }
+    const p = S.play;
+    const newGame = !o.st || st.g !== o.st.g;
+    const local = newGame ? [] : p.chess.history({ verbose: true }).map(toUci);
+    const remote = st.moves;
+    const isPrefix = local.every((u, i) => u === remote[i]);
+    if (!newGame && isPrefix && remote.length < local.length) {
+      // Kendi gönderdiğimiz hamleden önceki eski bir yankı: yalnızca koltuk bilgisini al
+      o.st = Object.assign({}, st, { moves: local, result: o.st.result || st.result });
+      renderRoom(); renderPlay();
+      return;
+    }
+    const hadBoth = !!(o.st && o.st.w && o.st.b);
+    o.st = st;
+    o.myColor = seatOf(st, o.me.id);
+    const color = o.myColor || 'w';
+    if (newGame) {
+      S.play = newPlay('online', color, 0);
+      $('#gameOver').hidden = true;
+      if (S.mode === 'play') { S.board.setOrientation(color); syncBoard(S.play.chess); }
+    } else if (p.playerColor !== color) {
+      p.playerColor = p.view = color;
+      if (S.mode === 'play') S.board.setOrientation(color);
+    }
+    const play = S.play;
+    if (!isPrefix && !newGame) {
+      const chess = new Chess();
+      for (const u of remote) { try { chess.move(fromUci(u)); } catch (e) { break; } }
+      play.chess = chess;
+      if (S.mode === 'play') syncBoard(chess);
+      afterPlayMove();
+    } else if (remote.length > local.length) {
+      const extra = remote.slice(local.length);
+      for (let i = 0; i < extra.length; i++) {
+        let m;
+        try { m = play.chess.move(fromUci(extra[i])); } catch (e) { break; }
+        if (S.mode === 'play' && extra.length <= 2) await animate(m);
+      }
+      if (S.mode === 'play' && extra.length > 2) syncBoard(play.chess);
+      if (S.mode !== 'play' && !newGame) { toast(`${oppName()} hamlesini yaptı`); Sound.play('move'); }
+      afterPlayMove();
+    }
+    if (!hadBoth && st.w && st.b && o.myColor && !play.over) {
+      toast(`${oppName()} odaya katıldı. ${colorName(o.myColor)} taşlarla oynuyorsun.`, 'good');
+      Sound.play('good');
+    }
+    if (st.result && !play.over) endGame(st.result.winner, st.result.reason);
+    renderRoom();
+    renderPlay();
+  }
+
+  function publishOnline(extra = {}) {
+    const o = S.online;
+    if (!o || !o.st || !o.room) return;
+    o.st = Object.assign({}, o.st, { moves: S.play.chess.history({ verbose: true }).map(toUci), ts: Date.now() }, extra);
+    o.room.publishState(o.st);
+  }
+
+  function rematch() {
+    const o = S.online;
+    if (!o || !o.st || !o.myColor) return;
+    const st = { v: 1, g: o.st.g + 1, moves: [], w: o.st.b, b: o.st.w, result: null, ts: Date.now() };
+    o.room.publishState(st);
+    o.queue = o.queue.then(() => applyRemote(st));
+  }
+
+  function inviteLink() {
+    const o = S.online;
+    const u = new URL(location.href);
+    const dev = u.searchParams.get('broker');
+    u.search = '';
+    u.hash = '';
+    u.searchParams.set('oda', o.code);
+    if (o.broker !== null && o.broker !== undefined) u.searchParams.set('s', o.broker);
+    if (dev) u.searchParams.set('broker', dev);
+    return u.toString();
+  }
+
+  function renderRoom() {
+    const o = S.online;
+    const card = $('#roomCard');
+    if (!o) { card.hidden = true; return; }
+    card.hidden = false;
+    $('#roomCode').textContent = o.code;
+    const st = o.st;
+    const full = !!(st && st.w && st.b);
+    const oc = o.myColor === 'w' ? 'b' : 'w';
+    const opp = st && o.myColor ? st[oc] : null;
+    let text, dot;
+    if (o.status === 'failed') { text = 'Sunucuya bağlanılamadı. İnternet bağlantını kontrol edip tekrar dene.'; dot = 'off'; }
+    else if (o.status === 'connecting' || o.status === 'reconnecting') { text = 'Bağlanıyor…'; dot = 'wait'; }
+    else if (o.status === 'offline') { text = 'Bağlantı koptu, yeniden deneniyor…'; dot = 'off'; }
+    else if (!st && o.status === 'notfound') { text = 'Oda bulunamadı. Kodu kontrol et.'; dot = 'off'; }
+    else if (!st) { text = 'Oda bilgisi alınıyor…'; dot = 'wait'; }
+    else if (!o.myColor) { text = 'Oda dolu. İzleyici olarak bağlandın.'; dot = 'on'; }
+    else if (!full) { text = 'Arkadaşın bekleniyor. Davet linkini gönder.'; dot = 'wait'; }
+    else if (opp && o.presence[opp.id]) { text = `${opp.name} bağlı`; dot = 'on'; }
+    else { text = `${opp ? opp.name : 'Rakip'} çevrimdışı. Hamlen kaydedilir, dönünce görür.`; dot = 'off'; }
+    $('#roomStatus').textContent = text;
+    $('#roomDot').className = 'dot ' + dot;
+    const canInvite = o.broker !== null && o.broker !== undefined && !full && !!o.myColor;
+    $('#roomInvite').hidden = !canInvite;
+    $('#roomLink').hidden = !canInvite;
+    if (!canInvite) $('#roomQr').hidden = true;
+    if (canInvite) $('#roomLink').value = inviteLink();
+    $('#btnRematch').hidden = !(S.play.over && o.myColor && full);
+  }
+
+  async function shareInvite() {
+    const url = inviteLink();
+    const text = `${S.online.me.name} seni Ömer Mat'ta satranç oynamaya çağırıyor! Oda kodu: ${S.online.code}`;
+    if (navigator.share) {
+      try { await navigator.share({ title: 'Ömer Mat', text, url }); return; } catch (e) { if (e && e.name === 'AbortError') return; }
+    }
+    copyInvite();
+  }
+
+  async function copyInvite() {
+    const url = inviteLink();
+    try {
+      await navigator.clipboard.writeText(url);
+      toast('Davet linki kopyalandı', 'good');
+    } catch (e) {
+      const el = $('#roomLink');
+      el.focus();
+      el.select();
+      toast('Linki seçtim, kopyalayıp gönderebilirsin.');
+    }
+  }
+
+  function toggleQr() {
+    const box = $('#roomQr');
+    if (!box.hidden) { box.hidden = true; return; }
+    if (!window.qrcode) { toast('QR kod oluşturulamadı.'); return; }
+    const qr = window.qrcode(0, 'M');
+    qr.addData(inviteLink());
+    qr.make();
+    box.innerHTML = qr.createSvgTag({ cellSize: 4, margin: 2, scalable: true, alt: 'Davet linki QR kodu' });
+    box.hidden = false;
   }
 
   function renderLevels() {
@@ -586,9 +921,14 @@
     $('#anResult').hidden = false;
 
     const lv = levelOf(record.level);
-    const resText = record.result === 'win' ? 'Kazandın' : record.result === 'loss' ? 'Kaybettin' : 'Berabere';
+    const kind = record.kind || 'ai';
+    let resText = record.result === 'win' ? 'Kazandın' : record.result === 'loss' ? 'Kaybettin' : 'Berabere';
+    if (kind === 'local') resText = record.result === 'win' ? 'Beyaz kazandı' : record.result === 'loss' ? 'Siyah kazandı' : 'Berabere';
+    const vs = kind === 'local' ? 'Aynı cihazda' : kind === 'online' ? `${record.oppName || 'Arkadaşınla'} ile online` : `${lv.name} robota karşı`;
     $('#anTitle').textContent = `${resText} · ${record.reason}`;
-    $('#anOpening').textContent = `${res.opening ? res.opening.name : 'Açılış tanımlanamadı'} · ${lv.name} robota karşı`;
+    $('#anOpening').textContent = `${res.opening ? res.opening.name : 'Açılış tanımlanamadı'} · ${vs}`;
+    $('#anAccMeLabel').textContent = kind === 'local' ? 'Beyaz oyuncu' : 'Senin doğruluğun';
+    $('#anAccOppLabel').textContent = kind === 'local' ? 'Siyah oyuncu' : kind === 'online' ? `${record.oppName || 'Rakibin'} doğruluğu` : 'Robotun doğruluğu';
     $('#anAccMe').textContent = Math.round(res.me.acc);
     $('#anAccOpp').textContent = Math.round(res.opp.acc);
     $('#anLevel').textContent = res.level.name + '.';
@@ -1055,7 +1395,8 @@
       const b = document.createElement('button');
       const d = new Date(g.date);
       const res = g.result === 'win' ? 'Galibiyet' : g.result === 'loss' ? 'Mağlubiyet' : 'Beraberlik';
-      b.innerHTML = `<span><span class="res ${g.result}">${res}</span> · ${levelOf(g.level).name}</span><span>${g.acc !== undefined ? '%' + g.acc : ''}</span><small></small><small></small>`;
+      const vs = g.kind === 'local' ? 'Aynı cihaz' : g.kind === 'online' ? (g.oppName || 'Online') : levelOf(g.level).name;
+      b.innerHTML = `<span><span class="res ${g.result}">${res}</span> · ${escapeHtml(vs)}</span><span>${g.acc !== undefined ? '%' + g.acc : ''}</span><small></small><small></small>`;
       b.children[2].textContent = `${d.toLocaleDateString('tr-TR')} · ${Math.ceil(g.moves.length / 2)} hamle`;
       b.children[3].textContent = g.opening || '';
       b.onclick = () => {
@@ -1092,9 +1433,10 @@
     deselect();
     S.board.setArrows([]);
     S.board.setHintSquares([]);
-    S.board.setOrientation(S.play.playerColor);
+    S.board.setOrientation(S.play.view || S.play.playerColor);
     syncBoard(S.play.chess);
     renderPlay();
+    renderRoom();
   }
 
   // ------------------------------------------------------------ olaylar
@@ -1109,9 +1451,32 @@
     $('#btnHint').onclick = giveHint;
     $('#btnResign').onclick = () => { $('#confirmResign').hidden = false; $('#btnResignNo').focus(); };
     $('#btnResignNo').onclick = () => { $('#confirmResign').hidden = true; };
-    $('#btnResignYes').onclick = () => {
-      $('#confirmResign').hidden = true;
-      endGame(S.play.playerColor === 'w' ? 'b' : 'w', 'Teslim oldun');
+    $('#btnResignYes').onclick = () => { $('#confirmResign').hidden = true; resign(); };
+
+    // oyun türü sekmeleri
+    $$('.mode-tabs button').forEach((b) => (b.onclick = () => {
+      $$('.mode-tabs button').forEach((x) => x.setAttribute('aria-selected', String(x === b)));
+      $$('.mode-pane').forEach((pane) => { pane.hidden = pane.dataset.pane !== b.dataset.mode; });
+    }));
+    $('#btnStartLocal').onclick = startLocalGame;
+    $('#localFlip').checked = S.store.settings.localFlip !== false;
+    $('#localFlip').onchange = (e) => { S.store.settings.localFlip = e.target.checked; save(); };
+    $('#nick').value = S.store.settings.nick || '';
+    $('#nick').oninput = (e) => { S.store.settings.nick = e.target.value.slice(0, 16); save(); };
+    $('#btnCreateRoom').onclick = createRoom;
+    $('#btnJoin').onclick = () => joinRoom($('#joinCode').value, null);
+    $('#joinCode').onkeydown = (e) => { if (e.key === 'Enter') joinRoom($('#joinCode').value, null); };
+    $('#btnShare').onclick = shareInvite;
+    $('#btnCopyLink').onclick = copyInvite;
+    $('#btnQr').onclick = toggleQr;
+    $('#btnRematch').onclick = rematch;
+    $('#btnLeave').onclick = () => {
+      leaveRoom();
+      S.play = newPlay('ai', 'w', S.store.settings.level);
+      persistCurrent();
+      enterPlay();
+      $('#newGame').open = true;
+      toast('Odadan çıktın');
     };
     $('#goAnalyze').onclick = () => { $('#gameOver').hidden = true; switchTab('analysis'); };
     $('#goNew').onclick = () => { $('#gameOver').hidden = true; switchTab('play'); $('#newGame').open = true; $('#newGame').scrollIntoView({ behavior: 'smooth', block: 'nearest' }); };
@@ -1147,6 +1512,8 @@
     $('#setSound').onchange = (e) => { st.sound = e.target.checked; save(); };
     $('#setLegal').onchange = (e) => { st.legal = e.target.checked; save(); };
     $('#setLast').onchange = (e) => { st.last = e.target.checked; save(); refreshMarks(cur()); };
+    $('#setOutline').checked = st.outline !== false;
+    $('#setOutline').onchange = (e) => { st.outline = e.target.checked; save(); S.board.setOutlines(st.outline); };
 
     $('#btnReset').onclick = () => { $('#confirmReset').hidden = false; };
     $('#btnResetNo').onclick = () => { $('#confirmReset').hidden = true; };
@@ -1163,31 +1530,80 @@
     window.addEventListener('resize', () => { if (S.tab === 'analysis') drawGraph(); });
   }
 
+  // ------------------------------------------------------------ telefona yükleme (PWA)
+  let installPrompt = null;
+  function setupInstall() {
+    if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
+      navigator.serviceWorker.register('sw.js').catch(() => { /* çerçeve içinde ya da desteklenmiyorsa sessiz geç */ });
+    }
+    const inFrame = (() => { try { return window.top !== window.self; } catch (e) { return true; } })();
+    const standalone = (window.matchMedia && matchMedia('(display-mode: standalone)').matches) || navigator.standalone;
+    if (inFrame || standalone || S.store.settings.installDismissed) return;
+    const card = $('#installCard');
+    window.addEventListener('beforeinstallprompt', (e) => {
+      e.preventDefault();
+      installPrompt = e;
+      $('#btnInstall').hidden = false;
+      card.hidden = false;
+    });
+    if (/iphone|ipad|ipod/i.test(navigator.userAgent)) {
+      $('#btnInstall').hidden = true;
+      $('#installText').textContent = 'Safari’de alttaki Paylaş düğmesine, sonra “Ana Ekrana Ekle”ye dokun.';
+      card.hidden = false;
+    }
+    $('#btnInstall').onclick = async () => {
+      if (!installPrompt) return;
+      installPrompt.prompt();
+      try { await installPrompt.userChoice; } catch (e) { /* yok say */ }
+      installPrompt = null;
+      card.hidden = true;
+    };
+    $('#btnInstallClose').onclick = () => { card.hidden = true; S.store.settings.installDismissed = true; save(); };
+    window.addEventListener('appinstalled', () => { card.hidden = true; toast('Ömer Mat yüklendi. Ana ekrandan açabilirsin.', 'good'); });
+  }
+
   // ------------------------------------------------------------ başlat
   function init() {
     if (!window.THREE || !window.ChessJS) {
       document.body.innerHTML = '<p style="padding:24px;color:#ede7da;font-family:sans-serif">Kütüphaneler yüklenemedi. lib/ klasörünün index.html ile aynı yerde olduğundan emin ol.</p>';
       return;
     }
+    const unlock = () => { Sound.unlocked = true; };
+    document.addEventListener('pointerdown', unlock, { once: true, capture: true });
+    document.addEventListener('keydown', unlock, { once: true, capture: true });
     S.board = new window.Board3D($('#canvasHost'));
     S.board.setTheme(S.store.settings.theme);
     S.board.onSquareClick = onSquare;
     S.board.isClickable = isClickable;
+    S.board.setOutlines(S.store.settings.outline !== false);
 
     renderLevels();
     renderPuzzleFilters();
     bind();
 
+    // Davet linkiyle mi açıldı? (?oda=KOD&s=SUNUCU)
+    const params = new URLSearchParams(location.search);
+    const invite = params.get('oda');
+    const saved = S.store.current;
     if (!restoreGame()) {
-      const chess = new Chess();
-      S.play = { chess, startFen: chess.fen(), playerColor: 'w', level: S.store.settings.level, hintsUsed: 0, over: false };
-      persistCurrent();
+      S.play = newPlay('ai', 'w', S.store.settings.level);
+      if (!(saved && saved.kind === 'online')) persistCurrent();
     }
-    S.board.setOrientation(S.play.playerColor, false);
+    S.board.setOrientation(S.play.view || S.play.playerColor, false);
     syncBoard(S.play.chess);
     renderPlay();
     renderPuzzleList();
     renderProfile();
+    setupInstall();
+
+    if (invite) {
+      const sIdx = params.get('s');
+      const dev = params.get('broker');
+      try { history.replaceState(null, '', location.pathname + (dev ? '?broker=' + encodeURIComponent(dev) : '')); } catch (e) { /* yok say */ }
+      joinRoom(invite, sIdx !== null && sIdx !== '' ? +sIdx : null);
+    } else if (saved && saved.kind === 'online' && saved.code) {
+      joinRoom(saved.code, saved.broker);
+    }
 
     window.OmerEngine.createEngine().then((engine) => {
       S.engine = engine;
@@ -1198,7 +1614,7 @@
     });
 
     // geliştirici / test erişimi
-    window.OmerMat = { S, startNewGame, loadPuzzle, reviewGoto, switchTab, LEVELS };
+    window.OmerMat = { S, startNewGame, startLocalGame, createRoom, joinRoom, loadPuzzle, reviewGoto, switchTab, LEVELS };
   }
 
   init();
