@@ -1,0 +1,16 @@
+{
+  "name": "omer-mat",
+  "version": "1.0.0",
+  "description": "Ömer Mat — 3D temalı, bulmacalı ve oyun sonu koçluk analizli satranç",
+  "private": true,
+  "scripts": {
+    "start": "node tools/serve.js",
+    "build:lib": "node tools/build-lib.js",
+    "verify:puzzles": "node tools/verify-puzzles.js"
+  },
+  "devDependencies": {
+    "chess.js": "1.4.0",
+    "stockfish": "10.0.2",
+    "three": "0.149.0"
+  }
+}

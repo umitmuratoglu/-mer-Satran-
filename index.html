@@ -1,0 +1,253 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Ömer Mat</title>
+<meta name="description" content="Ömer Mat: 3D temalı, bulmacalı, her oyundan sonra seni analiz eden satranç.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,700&family=JetBrains+Mono:wght@500&family=Manrope:wght@400;500;600;700&display=swap">
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+<div class="app">
+  <main class="layout">
+    <section class="stage" id="stage" aria-label="Oyun alanı">
+      <div class="canvas-host" id="canvasHost"></div>
+
+      <header class="brand">
+        <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true"><path d="M14.5 3h3v3h3v3h-3v2.2c2.6.7 4.5 3 4.5 5.8 0 1.7-.7 3.2-1.8 4.3L22 25H10l1.3-3.7A6 6 0 0 1 9.5 17c0-2.8 1.9-5.1 4.5-5.8h.5V9h-3V6h3V3zM8 26.5h16V29H8z"/></svg>
+        <div>
+          <h1>Ömer Mat</h1>
+          <p class="engine-chip" id="engineChip">Motor yükleniyor…</p>
+        </div>
+      </header>
+
+      <div class="status-pill" id="statusPill" role="status" aria-live="polite">Hazır</div>
+
+      <div class="evalbar" id="evalBar" hidden>
+        <div class="evalbar-fill" id="evalFill"></div>
+        <span class="evalbar-num" id="evalNum">0.0</span>
+      </div>
+
+      <div class="cam-tools" role="toolbar" aria-label="Kamera">
+        <button class="icon-btn" data-cam="player" title="Oyuncu görünümü" aria-label="Oyuncu görünümü">
+          <svg viewBox="0 0 24 24"><path d="M3 17l9-10 9 10M6 17h12"/></svg></button>
+        <button class="icon-btn" data-cam="top" title="Üstten görünüm" aria-label="Üstten görünüm">
+          <svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="1"/><path d="M4 12h16M12 4v16"/></svg></button>
+        <button class="icon-btn" data-cam="low" title="Sinematik görünüm" aria-label="Sinematik görünüm">
+          <svg viewBox="0 0 24 24"><path d="M2 15c4-6 16-6 20 0M7 12l-2-5M17 12l2-5"/></svg></button>
+        <button class="icon-btn" data-cam="flip" title="Tahtayı çevir" aria-label="Tahtayı çevir">
+          <svg viewBox="0 0 24 24"><path d="M4 9a8 8 0 0 1 14-3l2 2M20 15a8 8 0 0 1-14 3l-2-2M20 4v4h-4M4 20v-4h4"/></svg></button>
+      </div>
+
+      <div class="toast" id="toast" role="alert" hidden></div>
+
+      <div class="promo" id="promo" hidden>
+        <p>Piyon hangi taşa dönüşsün?</p>
+        <div class="promo-row">
+          <button data-p="q">Vezir</button><button data-p="r">Kale</button><button data-p="b">Fil</button><button data-p="n">At</button>
+        </div>
+      </div>
+    </section>
+
+    <aside class="panel">
+      <nav class="tabs" role="tablist" aria-label="Bölümler">
+        <button role="tab" data-tab="play" aria-selected="true">Oyna</button>
+        <button role="tab" data-tab="puzzles">Bulmaca</button>
+        <button role="tab" data-tab="analysis">Analiz</button>
+        <button role="tab" data-tab="themes">Temalar</button>
+        <button role="tab" data-tab="profile">Profil</button>
+      </nav>
+
+      <!-- ================= OYNA ================= -->
+      <section class="view" data-view="play">
+        <div class="players">
+          <div class="player" id="oppCard">
+            <span class="avatar robot" aria-hidden="true"></span>
+            <div><strong id="oppName">Ömer Mat Robotu</strong><small id="oppLevel">Acemi · ~900</small></div>
+            <span class="material" id="oppMaterial"></span>
+          </div>
+          <div class="player" id="meCard">
+            <span class="avatar me" aria-hidden="true"></span>
+            <div><strong>Sen</strong><small id="meColor">Beyaz</small></div>
+            <span class="material" id="meMaterial"></span>
+          </div>
+        </div>
+
+        <div class="movelist" id="moveList" aria-label="Hamle listesi"></div>
+
+        <div class="actions">
+          <button class="btn" id="btnUndo">Geri al</button>
+          <button class="btn" id="btnHint">İpucu</button>
+          <button class="btn danger" id="btnResign">Teslim ol</button>
+        </div>
+        <div class="confirm" id="confirmResign" hidden>
+          <span>Oyunu bırakmak istediğine emin misin?</span>
+          <button class="btn danger sm" id="btnResignYes">Evet, teslim ol</button>
+          <button class="btn sm" id="btnResignNo">Vazgeç</button>
+        </div>
+
+        <details class="newgame" id="newGame">
+          <summary>Yeni oyun başlat</summary>
+          <fieldset class="seg" id="colorSeg">
+            <legend>Rengin</legend>
+            <label><input type="radio" name="color" value="w" checked><span>Beyaz</span></label>
+            <label><input type="radio" name="color" value="r"><span>Rastgele</span></label>
+            <label><input type="radio" name="color" value="b"><span>Siyah</span></label>
+          </fieldset>
+          <fieldset class="levels" id="levelList">
+            <legend>Zorluk</legend>
+          </fieldset>
+          <button class="btn primary wide" id="btnStart">Oyuna başla</button>
+        </details>
+      </section>
+
+      <!-- ================= BULMACA ================= -->
+      <section class="view" data-view="puzzles" hidden>
+        <div class="stat-row">
+          <div class="stat"><span class="stat-num" id="pzRating">1000</span><span class="stat-label">Bulmaca puanı</span></div>
+          <div class="stat"><span class="stat-num" id="pzSolved">0/0</span><span class="stat-label">Çözülen</span></div>
+          <div class="stat"><span class="stat-num" id="pzStreak">0</span><span class="stat-label">Seri</span></div>
+        </div>
+
+        <article class="puzzle-card" id="puzzleCard">
+          <div class="pz-head">
+            <span class="chip" id="pzTheme">Tema</span>
+            <span class="pz-rating" id="pzItemRating"></span>
+          </div>
+          <h2 id="pzTitle">Bulmaca seç</h2>
+          <p class="pz-goal" id="pzGoal">Listeden bir bulmaca seç ya da "Sonraki" ile başla.</p>
+          <p class="pz-feedback" id="pzFeedback" aria-live="polite"></p>
+          <p class="pz-lesson" id="pzLesson" hidden></p>
+          <div class="actions">
+            <button class="btn" id="pzHint">İpucu</button>
+            <button class="btn" id="pzShow">Çözümü göster</button>
+            <button class="btn primary" id="pzNext">Sonraki</button>
+          </div>
+        </article>
+
+        <div class="chips" id="pzFilters" role="group" aria-label="Tema filtresi"></div>
+        <ul class="pz-list" id="pzList"></ul>
+      </section>
+
+      <!-- ================= ANALİZ ================= -->
+      <section class="view" data-view="analysis" hidden>
+        <div class="empty" id="anEmpty">
+          <h2>Oyun analizi</h2>
+          <p>Bir oyunu bitirdiğinde (ya da teslim olduğunda) her hamlen Stockfish ile incelenir. Burada doğruluk yüzdeni, hatalarının türünü, en kritik anları ve sana özel gelişim önerilerini görürsün.</p>
+          <p class="muted">Geçmiş oyunlarını Profil sekmesinden yeniden açabilirsin.</p>
+        </div>
+
+        <div class="progress" id="anProgress" hidden>
+          <p id="anProgressText">Hamleler inceleniyor…</p>
+          <div class="bar"><span id="anProgressBar"></span></div>
+        </div>
+
+        <div id="anResult" hidden>
+          <div class="an-head">
+            <p class="eyebrow" id="anOpening">Açılış</p>
+            <h2 id="anTitle">Sonuç</h2>
+          </div>
+
+          <div class="acc-row">
+            <div class="acc me"><span class="acc-num" id="anAccMe">0</span><span class="acc-label">Senin doğruluğun</span></div>
+            <div class="acc opp"><span class="acc-num" id="anAccOpp">0</span><span class="acc-label">Robotun doğruluğu</span></div>
+          </div>
+          <p class="level-note"><strong id="anLevel">Seviye</strong> <span id="anLevelNote"></span></p>
+
+          <canvas class="graph" id="anGraph" height="120" aria-label="Değerlendirme grafiği"></canvas>
+
+          <div class="review">
+            <div class="review-nav">
+              <button class="icon-btn" id="rvFirst" aria-label="Başa dön"><svg viewBox="0 0 24 24"><path d="M6 5v14M18 6l-8 6 8 6z"/></svg></button>
+              <button class="icon-btn" id="rvPrev" aria-label="Önceki hamle"><svg viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6"/></svg></button>
+              <span class="rv-pos" id="rvPos">0 / 0</span>
+              <button class="icon-btn" id="rvNext" aria-label="Sonraki hamle"><svg viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></button>
+              <button class="icon-btn" id="rvLast" aria-label="Sona git"><svg viewBox="0 0 24 24"><path d="M18 5v14M6 6l8 6-8 6z"/></svg></button>
+            </div>
+            <p class="rv-comment" id="rvComment">Grafiğe ya da hamlelere tıklayarak oyunu baştan izle.</p>
+          </div>
+
+          <h3>Koçun notları</h3>
+          <ol class="tips" id="anTips"></ol>
+
+          <h3>Güçlü yönlerin</h3>
+          <ul class="strengths" id="anStrengths"></ul>
+
+          <h3>Kritik anlar</h3>
+          <ul class="moments" id="anMoments"></ul>
+
+          <h3>Evrelere göre doğruluk</h3>
+          <div class="phases" id="anPhases"></div>
+
+          <h3>Hamle dağılımı</h3>
+          <table class="counts" id="anCounts"></table>
+
+          <h3>Tüm hamleler</h3>
+          <div class="movelist review-list" id="anMoves"></div>
+
+          <button class="btn primary wide" id="anNewGame">Yeni oyun</button>
+        </div>
+      </section>
+
+      <!-- ================= TEMALAR ================= -->
+      <section class="view" data-view="themes" hidden>
+        <h2 class="view-title">3D temalar</h2>
+        <div class="theme-grid" id="themeGrid"></div>
+        <h3>Ayarlar</h3>
+        <label class="switch"><input type="checkbox" id="setSound" checked><span>Ses efektleri</span></label>
+        <label class="switch"><input type="checkbox" id="setLegal" checked><span>Geçerli hamleleri göster</span></label>
+        <label class="switch"><input type="checkbox" id="setLast" checked><span>Son hamleyi vurgula</span></label>
+        <p class="muted small">Tahtayı sürükleyerek döndür, tekerlek ya da iki parmakla yakınlaştır.</p>
+      </section>
+
+      <!-- ================= PROFİL ================= -->
+      <section class="view" data-view="profile" hidden>
+        <h2 class="view-title">Gelişimin</h2>
+        <div class="stat-row">
+          <div class="stat"><span class="stat-num" id="prGames">0</span><span class="stat-label">Oyun</span></div>
+          <div class="stat"><span class="stat-num" id="prWdl">0 / 0 / 0</span><span class="stat-label">G / B / M</span></div>
+          <div class="stat"><span class="stat-num" id="prAcc">–</span><span class="stat-label">Ort. doğruluk</span></div>
+        </div>
+        <h3>Doğruluk eğilimi</h3>
+        <svg class="spark" id="prSpark" viewBox="0 0 300 70" preserveAspectRatio="none" aria-label="Son oyunlardaki doğruluk"></svg>
+        <h3>Tekrarlayan zayıflıkların</h3>
+        <ul class="weak" id="prWeak"></ul>
+        <h3>Son oyunlar</h3>
+        <ul class="history" id="prHistory"></ul>
+        <div class="confirm" id="confirmReset" hidden>
+          <span>Tüm istatistikler ve geçmiş silinecek.</span>
+          <button class="btn danger sm" id="btnResetYes">Sil</button>
+          <button class="btn sm" id="btnResetNo">Vazgeç</button>
+        </div>
+        <button class="btn ghost" id="btnReset">İstatistikleri sıfırla</button>
+      </section>
+    </aside>
+  </main>
+
+  <div class="modal" id="gameOver" hidden>
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="goTitle">
+      <p class="eyebrow" id="goReason">Şah mat</p>
+      <h2 id="goTitle">Kazandın!</h2>
+      <p id="goText"></p>
+      <div class="actions">
+        <button class="btn primary" id="goAnalyze">Oyunumu analiz et</button>
+        <button class="btn" id="goNew">Yeni oyun</button>
+        <button class="btn ghost" id="goClose">Kapat</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script src="lib/three.min.js"></script>
+<script src="lib/chess.js"></script>
+<script src="js/openings.js"></script>
+<script src="js/puzzles.js"></script>
+<script src="js/engine.js"></script>
+<script src="js/board3d.js"></script>
+<script src="js/analysis.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>
